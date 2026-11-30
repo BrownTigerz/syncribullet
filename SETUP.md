@@ -319,6 +319,40 @@ How it behaves:
   fails the mark on TK's own Simkl. The reconciler does not read
   the matches file.
 
+## Kai — Percentage Marking From Stremio Kai
+
+Addon picks mark instantly because an addon only ever hears that a
+stream was picked — no server-side path can see playback position.
+Kai's player is MPV, so a small Lua script inside the player
+(simkl-mark, in its own zip: Kai Simkl Mark) watches position ÷
+duration and tells this server when TK's threshold is crossed.
+
+How it behaves:
+
+- The script lives in Kai's `portable_config\scripts\` and reads
+  its settings from `simkl-mark.conf`: threshold (default 60%),
+  server address (this PC, port 8181), pair name (TK). It learns
+  what is playing from the same content-metadata message Kai's own
+  skip-intro script uses — if that never arrives, it marks nothing.
+- At the threshold it POSTs once to `/api/kai`. The server checks
+  TK's Simkl library first — already there means no duplicate
+  post — and marks on TK's own Simkl only. Marks land in
+  `data\debug.log` under `[kai]`, with Simkl's confirmed count.
+- On a fresh Kai mark the instant Watch Together mirror also
+  fires — the same live mirror the addon picks use, with the same
+  gates (effective Watch Together, the applied-mode switch, the
+  MIRROR_LIVE_MARK mode, and the Watch Together baseline), so a
+  Kai mark mirrors to the pair's mirror account at the Kai
+  threshold instead of waiting for the reconciler. Mirror results
+  land in the same log under `[live]`. Already-watched marks
+  mirror nothing here; the reconciler's mirror pass already
+  covers them.
+- One catch: the stock addon and this addon's pick-time marking
+  still mark instantly at pick time, whatever the threshold says.
+  For the percentage to be the thing that decides, those instant
+  paths have to be removed or disabled — the script cannot switch
+  them off.
+
 ## Step 8 — Install The Addon In Stremio Kai
 
 Per person, on their own machine, from their own configure session:

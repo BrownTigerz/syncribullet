@@ -331,7 +331,9 @@ How it behaves:
 
 - The script lives in Kai's `portable_config\scripts\` and reads
   its settings from `simkl-mark.conf`: threshold (default 60%),
-  server address (this PC, port 8181), pair name (TK). It learns
+  server address (this PC, port 8181), pair name (TK), plus
+  notify, toast_seconds and mirror_wait (all in the settings
+  editor — double-click `simkl-mark-settings.bat`). It learns
   what is playing from the same content-metadata message Kai's own
   skip-intro script uses — if that never arrives, it marks nothing.
 - At the threshold it POSTs once to `/api/kai`. The server checks
@@ -347,6 +349,17 @@ How it behaves:
   land in the same log under `[live]`. Already-watched marks
   mirror nothing here; the reconciler's mirror pass already
   covers them.
+- The toast names who the mark reached: "Marked for TK" on a
+  fresh solo mark, "Marked for TK + Ange" when the mirror also
+  confirmed, "Already marked" when it was already on Simkl.
+  Whether the server waits for the mirror is the script's
+  `mirror_wait` setting (on by default, flipped in the settings
+  editor): on, the answer waits for the mirror and the toast only
+  says TK + Ange when it truly landed — the toast shows a couple
+  of seconds later; off, the answer comes back at once and the
+  mirror fires in the background, so the toast only ever says
+  "Marked for TK". A failed or slow mirror never breaks the own
+  mark — it reports as TK-only and the reconciler retries later.
 - One catch: the stock addon and this addon's pick-time marking
   still mark instantly at pick time, whatever the threshold says.
   For the percentage to be the thing that decides, those instant

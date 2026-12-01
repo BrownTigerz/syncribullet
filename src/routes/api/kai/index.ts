@@ -31,7 +31,7 @@ const respond = async (json: JsonFn, run: () => Promise<unknown>) => {
  * script inside Kai's MPV player (Kai Simkl Mark zip).
  *
  * POST { action: 'mark', pairName, imdbId, type: 'movie' | 'show',
- *        season, episode, percent }
+ *        season, episode, percent, waitMirror }
  *
  * The script — not this server — decides when the mark fires: it
  * watches playback position ÷ duration in the player and posts once
@@ -40,9 +40,13 @@ const respond = async (json: JsonFn, run: () => Promise<unknown>) => {
  * on a fresh post the instant Watch Together mirror also fires
  * (same live mirror the addon picks use), so a Kai mark mirrors to
  * the pair's mirror account at the Kai threshold instead of waiting
- * for the reconciler. Like /api/pairs and /api/einthusan this route
- * has no login of its own — LAN / loopback only, never expose this
- * server publicly.
+ * for the reconciler. `waitMirror` (set in the script's conf via
+ * its settings editor) asks the server to wait for the mirror and
+ * report mirror: { mirrored, reason } in the response, so the
+ * script's toast can name who the mark reached; without it the
+ * mirror fires in the background exactly as before. Like /api/pairs
+ * and /api/einthusan this route has no login of its own — LAN /
+ * loopback only, never expose this server publicly.
  */
 export const onPost: RequestHandler = async ({ json, env, parseBody }) => {
   const body = (await parseBody()) as {
@@ -53,6 +57,7 @@ export const onPost: RequestHandler = async ({ json, env, parseBody }) => {
     season?: number;
     episode?: number;
     percent?: number;
+    waitMirror?: boolean;
   } | null;
   if (!body || typeof body !== 'object' || !body.action) {
     json(400, { ok: false, error: 'Missing request body or action' });
@@ -75,6 +80,7 @@ export const onPost: RequestHandler = async ({ json, env, parseBody }) => {
         season: body.season,
         episode: body.episode,
         percent: body.percent,
+        waitMirror: body.waitMirror === true,
         secret,
       }),
     );

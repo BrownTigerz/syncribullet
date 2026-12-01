@@ -137,6 +137,9 @@ test('mark: movie not in the library — posts once, confirmed counts logged', a
   assert.equal(result.ok, true);
   assert.equal(result.alreadyWatched, false);
   assert.equal(result.posted, true);
+  // No waitMirror asked: the mirror fires in the background and the
+  // response says so.
+  assert.deepEqual(result.mirror, { mirrored: false, reason: 'mirror-wait-off' });
   const log = readDebugLog(dir);
   assert.match(log, /\[kai\] marked tt11663228 \(HTTP 201\) — Simkl added 1 movie\(s\)/);
 });
@@ -354,6 +357,8 @@ test('mark: fresh post with Watch Together on — the instant mirror fires', asy
   assert.equal(mirrorCalls[0].item.imdb, 'tt11663228');
   assert.equal(mirrorCalls[0].item.season, undefined);
   assert.equal(mirrorCalls[0].item.episode, undefined);
+  // No waitMirror asked: fired in the background, response says so.
+  assert.deepEqual(result.mirror, { mirrored: false, reason: 'mirror-wait-off' });
 });
 
 test('mark: already-watched mark — the instant mirror does not fire', async (t) => {
@@ -396,4 +401,108 @@ test('mark: already-watched mark — the instant mirror does not fire', async (t
   assert.equal(result.alreadyWatched, true);
   assert.equal(result.posted, false);
   assert.equal(mirrorCalls.length, 0);
+  assert.deepEqual(result.mirror, { mirrored: false, reason: 'already-watched' });
+});
+
+function togetherPair() {
+  return tkPair({
+    watchTogether: true,
+    mirrorSimkl: {
+      access_token: 'ange-token',
+      client_id: 'ange-client',
+      refresh_token: 'ange-refresh',
+      expires_at: FAR_FUTURE,
+    },
+  });
+}
+
+async function freshMark(t, { mirrorFn, waitMirror = true } = {}) {
+  const dir = tempDir(t);
+  savePairs([togetherPair()], SECRET, dir);
+  const mirrorCalls = [];
+  const result = await kaiMark({
+    pairName: 'TK',
+    imdbId: 'tt11663228',
+    type: 'movie',
+    secret: SECRET,
+    dataDir: dir,
+    fetchLibraryFn: async () => EMPTY_LIBRARY(),
+    postHistoryFn: async (auth, payload, onPost) => {
+      onPost({ movies: 1, shows: 0, status: 201, added: { movies: 1 } });
+      return { movies: 1, shows: 0 };
+    },
+    mirrorFn: async (call) => {
+      mirrorCalls.push(call);
+      return mirrorFn(call);
+    },
+    waitMirror,
+    dbg: () => {},
+  });
+  return { result, mirrorCalls };
+}
+
+test('mark: waitMirror on, mirror posted — response says who it reached', async (t) => {
+  const { result, mirrorCalls } = await freshMark(t, {
+    mirrorFn: async () => ({ action: 'posted' }),
+  });
+  assert.equal(result.posted, true);
+  assert.equal(result.alreadyWatched, false);
+  assert.equal(mirrorCalls.length, 1);
+  assert.deepEqual(result.mirror, { mirrored: true, reason: 'posted' });
+});
+
+test('mark: waitMirror on, mirror skipped — reported, own mark still ok', async (t) => {
+  const { result, mirrorCalls } = await freshMark(t, {
+    mirrorFn: async () => ({ action: 'none', reason: 'watch-together-off' }),
+  });
+  assert.equal(result.posted, true);
+  assert.equal(mirrorCalls.length, 1);
+  assert.deepEqual(result.mirror, { mirrored: false, reason: 'none:watch-together-off' });
+});
+
+test('mark: waitMirror on, mirror failed — reported, own mark still ok', async (t) => {
+  const { result, mirrorCalls } = await freshMark(t, {
+    mirrorFn: async () => ({ action: 'failed', reason: 'post-failed' }),
+  });
+  assert.equal(result.posted, true);
+  assert.equal(mirrorCalls.length, 1);
+  assert.deepEqual(result.mirror, { mirrored: false, reason: 'failed:post-failed' });
+});
+
+test('mark: waitMirror on, mirror throws — reported as failed, own mark still ok', async (t) => {
+  const { result, mirrorCalls } = await freshMark(t, {
+    mirrorFn: async () => {
+      throw new Error('boom');
+    },
+  });
+  assert.equal(result.posted, true);
+  assert.equal(mirrorCalls.length, 1);
+  assert.deepEqual(result.mirror, { mirrored: false, reason: 'failed' });
+});
+
+test('mark: waitMirror on, already-watched — no mirror call, reported already-watched', async (t) => {
+  const dir = tempDir(t);
+  savePairs([togetherPair()], SECRET, dir);
+  const mirrorCalls = [];
+  const result = await kaiMark({
+    pairName: 'TK',
+    imdbId: 'tt11663228',
+    type: 'movie',
+    secret: SECRET,
+    dataDir: dir,
+    fetchLibraryFn: async () => ({ movies: new Set(['tt11663228']), shows: new Map() }),
+    postHistoryFn: async () => {
+      throw new Error('should not post');
+    },
+    mirrorFn: async (call) => {
+      mirrorCalls.push(call);
+      return { action: 'posted' };
+    },
+    waitMirror: true,
+    dbg: () => {},
+  });
+  assert.equal(result.alreadyWatched, true);
+  assert.equal(result.posted, false);
+  assert.equal(mirrorCalls.length, 0);
+  assert.deepEqual(result.mirror, { mirrored: false, reason: 'already-watched' });
 });

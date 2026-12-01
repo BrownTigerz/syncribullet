@@ -26,11 +26,22 @@
 //   addon picks use) — same gates inside it: effective Watch
 //   Together, the applied-mode switch, the MIRROR_LIVE_MARK mode,
 //   and the Watch Together baseline, so a Kai mark mirrors only
-//   what the addon mirror would mirror. Fire-and-forget, like the
-//   addon live path: the mirror never delays or breaks the Kai
-//   mark, and the reconciler's mirror pass remains the safety net.
-//   Already-watched marks mirror nothing here; the reconciler's
-//   mirror pass already covers them.
+//   what the addon mirror would mirror. Whether the Kai response
+//   waits for the mirror is the script's choice (TK's Dec 1, 2026
+//   decision): the script sends waitMirror with the mark, and the
+//   settings editor flips it. waitMirror on → the response waits
+//   for the mirror and carries mirror: { mirrored, reason },
+//   mirrored true only when the mirror posted, so the Kai toast can
+//   say who it marked for (TK, or TK + Ange). waitMirror off (and
+//   for scripts that never send it) → fire-and-forget exactly as
+//   before: the mirror fires in the background and the response
+//   carries mirrored: false. Either way a mirror failure or a wait
+//   past MIRROR_WAIT_MS never breaks the own mark — it reports
+//   mirrored: false and the reconciler's mirror pass remains the
+//   safety net. (The addon live path still fires its mirror
+//   without waiting; only Kai marks can wait.) Already-watched
+//   marks mirror nothing here; the reconciler's mirror pass
+//   already covers them.
 //
 // Driven only by POST /api/kai (see src/routes/api/kai) from the
 // Lua script on TK's own PC. Like /api/pairs, /api/einthusan and
@@ -275,26 +286,44 @@ function confirmedZero(mark, added) {
     : added.movies === 0;
 }
 
-/**
- * Fire the instant Watch Together mirror for one fresh Kai mark.
- * The pair is matched by its own Simkl client_id, exactly as the
- * addon live path does — mirrorLivePick itself decides whether the
- * mirror applies (Watch Together effective mode, applied-mode
- * switch, MIRROR_LIVE_MARK, baseline), so this helper only finds
- * the client_id and fires. Never throws and never blocks the
- * caller: fired without awaiting, so the Kai response is never
- * delayed by a mirror problem; anything missed here is still
- * picked up by the next reconciler run.
- */
-function fireKaiMirror({ mark, secret, dataDir, loadPairsFn, mirrorFn, dbg }) {
-  let clientId = null;
+// How long a waited mirror may hold a Kai response. Past this the
+// mark reports mirrored: false and the reconciler retries — a slow
+// mirror must never hang the script past its own request timeout.
+const MIRROR_WAIT_MS = 10000;
+
+function withTimeout(promise, ms) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('mirror wait timed out')), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// The pair's own Simkl client_id is how the mirror finds it — the
+// same match the addon live path uses. Null when the pair cannot
+// be read (then no mirror fires either way).
+function mirrorClientId({ mark, secret, dataDir, loadPairsFn }) {
   try {
     const pairs = loadPairsFn(secret, dataDir);
     const pair = (pairs || []).find((entry) => entry.name === mark.pairName);
-    clientId = pair?.simkl?.client_id || null;
+    return pair?.simkl?.client_id || null;
   } catch {
-    clientId = null;
+    return null;
   }
+}
+
+/**
+ * Fire the instant Watch Together mirror for one fresh Kai mark,
+ * without waiting — the pre-Dec-2026 behaviour, kept for marks
+ * whose script did not ask to wait. mirrorLivePick itself decides
+ * whether the mirror applies (Watch Together effective mode,
+ * applied-mode switch, MIRROR_LIVE_MARK, baseline). Never throws
+ * and never blocks the caller: fired without awaiting, so the Kai
+ * response is never delayed by a mirror problem; anything missed
+ * here is still picked up by the next reconciler run.
+ */
+function fireKaiMirror({ mark, secret, dataDir, loadPairsFn, mirrorFn, dbg }) {
+  const clientId = mirrorClientId({ mark, secret, dataDir, loadPairsFn });
   if (!clientId) {
     return;
   }
@@ -316,15 +345,63 @@ function fireKaiMirror({ mark, secret, dataDir, loadPairsFn, mirrorFn, dbg }) {
 }
 
 /**
+ * Same mirror, awaited: resolves { mirrored, reason } once the
+ * live mirror answers (or the wait times out), so the Kai response
+ * can say who the mark reached. mirrored is true only when the
+ * mirror posted to the mirror account. Anything else — Watch
+ * Together off, no mirror account, a failed post, a timeout —
+ * reports mirrored: false with the reason, and the reconciler
+ * still retries later. Never throws; never breaks the own mark.
+ */
+async function awaitKaiMirror({ mark, secret, dataDir, loadPairsFn, mirrorFn, dbg }) {
+  const clientId = mirrorClientId({ mark, secret, dataDir, loadPairsFn });
+  if (!clientId) {
+    return { mirrored: false, reason: 'no-pair' };
+  }
+  const item = {
+    imdb: mark.imdbId,
+    season: mark.season ?? undefined,
+    episode: mark.episode ?? undefined,
+  };
+  let outcome = null;
+  try {
+    outcome = await withTimeout(
+      Promise.resolve(mirrorFn({ clientId, item })),
+      MIRROR_WAIT_MS,
+    );
+  } catch (e) {
+    dbg(
+      `mirror wait failed for ${itemLabel(mark)} — ${e.message}; the reconciler will retry`,
+    );
+    return { mirrored: false, reason: 'failed' };
+  }
+  if (outcome && outcome.action === 'posted') {
+    return { mirrored: true, reason: 'posted' };
+  }
+  const reason =
+    outcome && outcome.action
+      ? `${outcome.action}${outcome.reason ? `:${outcome.reason}` : ''}`
+      : 'unknown';
+  return { mirrored: false, reason };
+}
+
+/**
  * Mark one movie or episode watched on the named pair's own Simkl,
  * at the Kai script's say-so. Dedupes against the pair's Simkl
  * library first: already watched is reported back as
  * alreadyWatched and never posted again. A post Simkl confirms
  * added nothing (its library state raced ours) is reported the
  * same way. On a fresh post, the instant Watch Together mirror is
- * fired (fireKaiMirror) — same live mirror the addon picks use, so
- * a Kai mark mirrors to the pair's mirror account at the Kai
- * threshold instead of waiting for the reconciler.
+ * fired (fireKaiMirror / awaitKaiMirror) — same live mirror the
+ * addon picks use, so a Kai mark mirrors to the pair's mirror
+ * account at the Kai threshold instead of waiting for the
+ * reconciler. `waitMirror` (from the script's conf, flipped in
+ * its settings editor) decides whether the response waits for the
+ * mirror and reports mirror: { mirrored, reason }: on, the toast
+ * can name who the mark reached; off, the mirror fires in the
+ * background exactly as before. Already-watched marks report
+ * mirror: { mirrored: false, reason: 'already-watched' } and
+ * mirror nothing here.
  */
 export async function kaiMark({
   pairName,
@@ -333,6 +410,7 @@ export async function kaiMark({
   season,
   episode,
   percent,
+  waitMirror = false,
   secret,
   dataDir = getDataDir(),
   loadPairsFn = loadPairs,
@@ -387,10 +465,19 @@ export async function kaiMark({
 
   // A fresh post fires the instant mirror; already-watched marks
   // (including Simkl-confirmed-zero posts) mirror nothing here —
-  // the reconciler's mirror pass already covers them.
+  // the reconciler's mirror pass already covers them. When the
+  // script asked to wait (waitMirror), the response waits for the
+  // mirror and reports its outcome; otherwise it fires and
+  // forgets, exactly as before.
+  let mirror = { mirrored: false, reason: 'already-watched' };
   if (result.posted && !result.alreadyWatched) {
-    fireKaiMirror({ mark, secret, dataDir, loadPairsFn, mirrorFn, dbg });
+    if (waitMirror) {
+      mirror = await awaitKaiMirror({ mark, secret, dataDir, loadPairsFn, mirrorFn, dbg });
+    } else {
+      fireKaiMirror({ mark, secret, dataDir, loadPairsFn, mirrorFn, dbg });
+      mirror = { mirrored: false, reason: 'mirror-wait-off' };
+    }
   }
 
-  return { ok: true, ...mark, ...result };
+  return { ok: true, ...mark, ...result, mirror };
 }

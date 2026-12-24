@@ -1,0 +1,6 @@
+# Normalize line endings: text files are LF in the repo and in every
+# checkout, so copying the tree from the Windows PC (CRLF) never
+# shows up as dozens of modified files blocking a pull on the SER5.
+* text=auto eol=lf
+# Batch files keep CRLF so they run correctly on Windows.
+*.bat text eol=crlf

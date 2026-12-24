@@ -1035,9 +1035,19 @@ test('plain restart with the mode already applied mirrors against the stored bas
     stored.watchTogetherBaseline.capturedAt,
     storedBaseline.capturedAt,
   );
+  // The Stremio starting point is never recaptured on a plain
+  // restart. The Simkl (manual-mark) starting point did not exist
+  // yet on this pair, so this run records it — tagged to the stored
+  // Stremio baseline — and mirrors nothing from that source yet.
   assert.equal(
-    readDebugLog(dataDir).includes('starting point captured'),
+    readDebugLog(dataDir).includes(
+      'Watch Together switched on — starting point captured',
+    ),
     false,
+  );
+  assert.equal(
+    stored.watchTogetherSimklBaseline.forBaselineCapturedAt,
+    storedBaseline.capturedAt,
   );
 });
 
@@ -1079,8 +1089,16 @@ test('an existing valid baseline is adopted when the applied mode was never reco
     storedBaseline.capturedAt,
   );
   assert.equal(
-    readDebugLog(dataDir).includes('starting point captured'),
+    readDebugLog(dataDir).includes(
+      'Watch Together switched on — starting point captured',
+    ),
     false,
+  );
+  // The manual-mark (Simkl) starting point is recorded on this first
+  // run of the new build, tagged to the adopted Stremio baseline.
+  assert.equal(
+    stored.watchTogetherSimklBaseline.forBaselineCapturedAt,
+    storedBaseline.capturedAt,
   );
 });
 
@@ -1173,8 +1191,15 @@ test('WATCH_TOGETHER=on mirrors through a parked sign-in while the pair flag is 
   assert.equal(entry.mirrorAddedMovies, 1);
   assert.deepEqual(postedItems(calls, 'Bearer mirror-token').movies, new Set([newMovie]));
   assert.equal(
-    readDebugLog(dataDir).includes('starting point captured'),
+    readDebugLog(dataDir).includes(
+      'Watch Together switched on — starting point captured',
+    ),
     false,
+  );
+  const stored = loadPairs(SECRET, dataDir)[0];
+  assert.equal(
+    stored.watchTogetherSimklBaseline.forBaselineCapturedAt,
+    stored.watchTogetherBaseline.capturedAt,
   );
 });
 
@@ -1269,4 +1294,213 @@ test('WATCH_TOGETHER=on never invents Watch Together for a pair with no Watch To
   assert.equal(status.pairs.Ange.addedMovies, 1);
   assert.deepEqual(loadPairs(SECRET, dataDir)[0], angeBefore);
   assert.equal(readDebugLog(dataDir).includes('[mirror:Ange]'), false);
+});
+
+test('manual marks on the pair Simkl mirror while Watch Together is on', async (t) => {
+  // A movie and two episodes marked directly on TK's Simkl (for
+  // example from Umbrella's menu in Kodi) are not in the Stremio
+  // watched set, but they are new on his Simkl since the switch-on,
+  // so the mirror pass copies them across alongside the Stremio
+  // candidates.
+  const dataDir = tempDir(t);
+  const stremioMovie = 'tt2000001';
+  const manualMovie = 'tt2000002';
+  const manualShow = 'tt2000010';
+  const storedBaseline = baseline([]);
+  savePairs(
+    [
+      makePair({
+        watchTogetherAppliedMode: 'on',
+        watchTogetherBaseline: storedBaseline,
+        watchTogetherSimklBaseline: {
+          ...baseline([]),
+          forBaselineCapturedAt: storedBaseline.capturedAt,
+        },
+      }),
+    ],
+    SECRET,
+    dataDir,
+  );
+  const calls = installReconcilerFetch(t, {
+    items: [movieItem(stremioMovie)],
+    videosByShow: {},
+    libraries: {
+      'Bearer primary-token': {
+        movies: [simklMovie(stremioMovie), simklMovie(manualMovie)],
+        shows: [simklShow(manualShow, [1, 2])],
+      },
+      'Bearer mirror-token': { movies: [], shows: [] },
+    },
+  });
+
+  const entry = await reconcilePair(loadPairs(SECRET, dataDir)[0], {
+    secret: SECRET,
+    dataDir,
+    log: silentLog,
+  });
+
+  assert.equal(entry.mirrorAddedMovies, 2);
+  assert.equal(entry.mirrorAddedEpisodes, 2);
+  assert.deepEqual(postedItems(calls, 'Bearer mirror-token'), {
+    movies: new Set([stremioMovie, manualMovie]),
+    episodes: new Set([`${manualShow}:1:1`, `${manualShow}:1:2`]),
+  });
+  assert.match(
+    readDebugLog(dataDir),
+    new RegExp(`\\[mirror:TK\\] manual mark candidate ${manualMovie}`),
+  );
+});
+
+test('solo marks in the ledger never mirror as manual marks', async (t) => {
+  // An Einthusan solo mark lands on TK's Simkl after the switch-on
+  // exactly like a manual mark; the ledger is what keeps it solo.
+  const dataDir = tempDir(t);
+  const soloMovie = 'tt2010001';
+  const manualMovie = 'tt2010002';
+  const storedBaseline = baseline([]);
+  savePairs(
+    [
+      makePair({
+        watchTogetherAppliedMode: 'on',
+        watchTogetherBaseline: storedBaseline,
+        watchTogetherSimklBaseline: {
+          ...baseline([]),
+          forBaselineCapturedAt: storedBaseline.capturedAt,
+        },
+        watchTogetherSoloMarks: [
+          { imdb: soloMovie, at: '2026-12-23T12:00:00.000Z' },
+        ],
+      }),
+    ],
+    SECRET,
+    dataDir,
+  );
+  const calls = installReconcilerFetch(t, {
+    items: [],
+    videosByShow: {},
+    libraries: {
+      'Bearer primary-token': {
+        movies: [simklMovie(soloMovie), simklMovie(manualMovie)],
+        shows: [],
+      },
+      'Bearer mirror-token': { movies: [], shows: [] },
+    },
+  });
+
+  const entry = await reconcilePair(loadPairs(SECRET, dataDir)[0], {
+    secret: SECRET,
+    dataDir,
+    log: silentLog,
+  });
+
+  assert.equal(entry.mirrorAddedMovies, 1);
+  assert.deepEqual(
+    postedItems(calls, 'Bearer mirror-token').movies,
+    new Set([manualMovie]),
+  );
+  assert.match(
+    readDebugLog(dataDir),
+    new RegExp(`\\[mirror:TK\\] excluded \\(solo mark\\) ${soloMovie}`),
+  );
+});
+
+test('a stale Simkl starting point is recaptured and manual history is not dumped', async (t) => {
+  // The stored Simkl baseline belongs to an older switch-on (its tag
+  // does not match the current Stremio baseline). The run recaptures
+  // it from the current Simkl watched set and mirrors nothing from
+  // that source — the old manual mark is inside the new starting
+  // point, never copied across.
+  const dataDir = tempDir(t);
+  const oldManualMovie = 'tt2020001';
+  const storedBaseline = baseline([]);
+  savePairs(
+    [
+      makePair({
+        watchTogetherAppliedMode: 'on',
+        watchTogetherBaseline: storedBaseline,
+        watchTogetherSimklBaseline: {
+          ...baseline([]),
+          forBaselineCapturedAt: '1999-01-01T00:00:00.000Z',
+        },
+      }),
+    ],
+    SECRET,
+    dataDir,
+  );
+  const calls = installReconcilerFetch(t, {
+    items: [],
+    videosByShow: {},
+    libraries: {
+      'Bearer primary-token': {
+        movies: [simklMovie(oldManualMovie)],
+        shows: [],
+      },
+      'Bearer mirror-token': { movies: [], shows: [] },
+    },
+  });
+
+  const entry = await reconcilePair(loadPairs(SECRET, dataDir)[0], {
+    secret: SECRET,
+    dataDir,
+    log: silentLog,
+  });
+
+  assert.equal(entry.mirrorAddedMovies, 0);
+  assert.deepEqual(
+    postedItems(calls, 'Bearer mirror-token').movies,
+    new Set(),
+  );
+  const stored = loadPairs(SECRET, dataDir)[0];
+  assert.equal(
+    stored.watchTogetherSimklBaseline.forBaselineCapturedAt,
+    storedBaseline.capturedAt,
+  );
+  assert.deepEqual(stored.watchTogetherSimklBaseline.movies, [
+    oldManualMovie,
+  ]);
+});
+
+test('switch-on captures the Simkl starting point and clears the solo ledger', async (t) => {
+  const dataDir = tempDir(t);
+  const watchedMovie = 'tt2030001';
+  savePairs(
+    [
+      makePair({
+        watchTogetherAppliedMode: 'off',
+        watchTogetherBaseline: baseline([]),
+        watchTogetherSoloMarks: [
+          { imdb: 'tt2030009', at: '2026-12-01T12:00:00.000Z' },
+        ],
+      }),
+    ],
+    SECRET,
+    dataDir,
+  );
+  installReconcilerFetch(t, {
+    items: [movieItem(watchedMovie)],
+    videosByShow: {},
+    libraries: {
+      'Bearer primary-token': {
+        movies: [simklMovie(watchedMovie)],
+        shows: [],
+      },
+      'Bearer mirror-token': { movies: [], shows: [] },
+    },
+  });
+
+  const entry = await reconcilePair(loadPairs(SECRET, dataDir)[0], {
+    secret: SECRET,
+    dataDir,
+    log: silentLog,
+  });
+
+  assert.equal(entry.mirrorAddedMovies, 0);
+  const stored = loadPairs(SECRET, dataDir)[0];
+  assert.equal(stored.watchTogetherAppliedMode, 'on');
+  assert.equal(
+    stored.watchTogetherSimklBaseline.forBaselineCapturedAt,
+    stored.watchTogetherBaseline.capturedAt,
+  );
+  assert.deepEqual(stored.watchTogetherSimklBaseline.movies, [watchedMovie]);
+  assert.deepEqual(stored.watchTogetherSoloMarks, []);
 });

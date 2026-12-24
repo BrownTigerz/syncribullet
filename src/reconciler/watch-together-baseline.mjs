@@ -5,7 +5,18 @@
 // pass later syncs (current watched set - baseline) to the mirror Simkl
 // account, so nothing watched before the switch-on moment is copied.
 //
-// The baseline uses the reconciler's own watched-state scheme:
+// Manual marks mirror too: an item marked watched directly on the
+// pair's own Simkl while Watch Together is on (for example from
+// Umbrella's context menu in Kodi, which posts straight to Simkl and
+// never reaches this server) is mirrored by the reconciler's next run.
+// That needs a second starting point — a snapshot of the pair's own
+// Simkl watched set, captured at the same switch-on moment and tagged
+// with the Stremio baseline it belongs to — plus a solo-marks ledger:
+// marks this server itself made as solo (Einthusan solo) land on the
+// pair's Simkl after the starting point but must never mirror, so the
+// reconciler subtracts the ledger from the manual-mark candidates.
+//
+// Both baselines use the reconciler's own watched-state scheme:
 // - movies: IMDb ids, as in watched.movies Map keys
 // - shows: IMDb id -> episode keys in watched.shows, each "season:episode"
 
@@ -190,6 +201,113 @@ export async function captureWatchTogetherBaseline(
   }
 
   return createWatchTogetherBaseline(watched, capturedAt);
+}
+
+/**
+ * Convert a parsed Simkl library (simkl.mjs parseSimklLibrary:
+ * { movies: Set<imdb>, shows: Map<imdb, {episodes: Set}> }) into the
+ * watched-set shape the rest of this module and the reconciler use
+ * ({ movies: Map, shows: Map<imdb, {episodes: Set}>, skipped }).
+ * Only watched state carries over: completed movies and watched
+ * episode rows. A completed show with no episode rows contributes
+ * nothing — with extended=full the rows are present, and inventing
+ * episode numbers for it would mirror guesses.
+ */
+export function simklLibraryToWatched(simklLibrary) {
+  const movies = new Map();
+  for (const imdb of simklLibrary?.movies || []) {
+    movies.set(imdb, {});
+  }
+  const shows = new Map();
+  for (const [imdb, show] of simklLibrary?.shows || []) {
+    if (show?.episodes?.size > 0) {
+      shows.set(imdb, { episodes: new Set(show.episodes) });
+    }
+  }
+  return { movies, shows, skipped: 0 };
+}
+
+/**
+ * Snapshot the pair's own Simkl watched set as the manual-mark
+ * starting point. Same stored shape as the Stremio baseline, plus
+ * forBaselineCapturedAt: the capturedAt of the Stremio baseline this
+ * snapshot belongs to. The tag is what ties the two starting points
+ * together — a Simkl baseline captured for an older switch-on (or
+ * left over from before a configure-page save rebuilt the record)
+ * never matches the current Stremio baseline and is recaptured
+ * instead of mirrored against.
+ */
+export function createWatchTogetherSimklBaseline(
+  simklLibrary,
+  forBaselineCapturedAt,
+  capturedAt = new Date().toISOString(),
+) {
+  return {
+    ...createWatchTogetherBaseline(simklLibraryToWatched(simklLibrary), capturedAt),
+    forBaselineCapturedAt,
+  };
+}
+
+/** A stored Simkl baseline is usable only for its own switch-on. */
+export function isWatchTogetherSimklBaseline(value, forBaselineCapturedAt) {
+  return (
+    isWatchTogetherBaseline(value) &&
+    typeof forBaselineCapturedAt === 'string' &&
+    !!forBaselineCapturedAt &&
+    value.forBaselineCapturedAt === forBaselineCapturedAt
+  );
+}
+
+/**
+ * Return a copy of `watched` with the solo-marks ledger removed.
+ * Ledger entries are { imdb, season?, episode? } — a movie entry
+ * removes the movie, an episode entry removes that one episode.
+ * Anything malformed in the ledger is ignored, never guessed at.
+ */
+export function subtractSoloMarks(watched, soloMarks) {
+  const movies = new Map(watched.movies);
+  const shows = new Map(
+    [...watched.shows.entries()].map(([imdb, show]) => [
+      imdb,
+      { ...show, episodes: new Set(show.episodes) },
+    ]),
+  );
+  for (const mark of soloMarks || []) {
+    if (!mark?.imdb) {
+      continue;
+    }
+    if (Number.isFinite(mark.season) && Number.isFinite(mark.episode)) {
+      const show = shows.get(mark.imdb);
+      if (show) {
+        show.episodes.delete(`${mark.season}:${mark.episode}`);
+        if (show.episodes.size === 0) {
+          shows.delete(mark.imdb);
+        }
+      }
+    } else {
+      movies.delete(mark.imdb);
+    }
+  }
+  return { movies, shows, skipped: watched.skipped || 0 };
+}
+
+/** Merge two watched sets into one (movies and episodes unioned). */
+export function unionWatched(a, b) {
+  const movies = new Map([...a.movies, ...b.movies]);
+  const shows = new Map();
+  for (const source of [a, b]) {
+    for (const [imdb, show] of source.shows.entries()) {
+      const existing = shows.get(imdb);
+      if (existing) {
+        for (const episode of show.episodes) {
+          existing.episodes.add(episode);
+        }
+      } else {
+        shows.set(imdb, { ...show, episodes: new Set(show.episodes) });
+      }
+    }
+  }
+  return { movies, shows, skipped: (a.skipped || 0) + (b.skipped || 0) };
 }
 
 /**

@@ -170,6 +170,32 @@ Ange's own watching is not affected. Her picks match her pair, which
 has no Watch Together, so nothing she watches is ever mirrored
 anywhere.
 
+## Watch Together — Manual Marks
+
+Marks TK makes directly on his own Simkl while Watch Together is on
+mirror too — for example marking a movie watched from Umbrella's menu
+in Kodi, which posts straight to Simkl and never reaches this
+server. The reconciler notices the new item on TK's Simkl on its next
+run (every 30 minutes by default) and copies it to Ange's Simkl, so
+manual marks land within one reconcile cycle, not instantly.
+
+The same starting-point rule applies: only marks made after Watch
+Together was switched on mirror. The server records TK's Simkl
+watched list at switch-on alongside the Stremio starting point, and
+anything already on it is never copied. The first run after updating
+to this version records that Simkl starting point; manual marks
+mirror from the run after.
+
+Solo stays solo. An Einthusan mark TK chose Solo for is recorded by
+the server when it makes it, and the reconciler never copies it
+across, even while Watch Together is on. Hold and drop are personal
+list states and are never mirrored. Unmarking something on TK's
+Simkl does not unmark it on Ange's — mirroring only ever adds, the
+same as every other path here. The debug log shows the decisions
+under `[mirror:TK]`: `manual mark candidate …` for items about to
+mirror this way, `excluded (solo mark) …` for ledger items held
+back.
+
 ## Watch Together — The Solo / Together Switch (.env)
 
 Once Watch Together is set up (Step 7), switching between watching

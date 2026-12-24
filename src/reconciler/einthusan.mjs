@@ -43,7 +43,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeDebugLog } from './debug-log.mjs';
-import { getDataDir, loadPairs, updatePairAuth } from './pairs-store.mjs';
+import {
+  appendPairSoloMark,
+  getDataDir,
+  loadPairs,
+  updatePairAuth,
+} from './pairs-store.mjs';
 import {
   fetchSimklLibrary,
   formatAddedCounts,
@@ -604,7 +609,9 @@ async function mirrorEinthusanMark({
  * movie is then also posted to the pair's mirror account (see
  * mirrorEinthusanMark); the response's `mirror` field reports
  * 'posted' | 'already' | 'unavailable' | 'failed', or 'off' for a
- * Solo match. A mirror failure never fails the own mark.
+ * Solo match. A mirror failure never fails the own mark. A fresh
+ * Solo mark is recorded in the pair's solo-marks ledger so the
+ * reconciler's manual-mark mirror never copies it across.
  */
 export async function einthusanMark({
   pairName,
@@ -616,6 +623,7 @@ export async function einthusanMark({
   postHistoryFn = postHistory,
   refreshAuthFn = refreshSimklAuth,
   persistAuthFn = updatePairAuth,
+  appendSoloMarkFn = appendPairSoloMark,
   dbg = (message) => writeDebugLog('einthusan', message, dataDir),
 } = {}) {
   const id = validateSiteId(siteId);
@@ -681,6 +689,39 @@ export async function einthusanMark({
       }
     } catch {
       // The mark itself landed; a failed stamp must not fail the call.
+    }
+  }
+
+  // A fresh Solo mark goes in the pair's solo-marks ledger. The
+  // reconciler mirrors manual marks found on the pair's own Simkl
+  // while Watch Together is on; the ledger is how it tells this
+  // server-made solo mark apart from a manual one, so solo stays
+  // solo. Best effort only — the mark itself already landed, and a
+  // ledger failure must never fail the call. An already-watched
+  // result records nothing: the item's origin is unknown here, and
+  // claiming it as solo could block a manual mark's mirror.
+  if (
+    match.watchTogether !== true &&
+    result.posted &&
+    !result.alreadyWatched &&
+    match.imdb
+  ) {
+    try {
+      const ledgerPairName =
+        typeof pairName === 'string' ? pairName.trim() : '';
+      if (ledgerPairName) {
+        appendSoloMarkFn(
+          ledgerPairName,
+          { imdb: match.imdb, at: new Date().toISOString() },
+          secret,
+          dataDir,
+        );
+        dbg(`solo mark recorded ${titleLabel} (${matchIdsLabel(match)})`);
+      }
+    } catch (e) {
+      dbg(
+        `solo mark ledger write failed ${titleLabel} (${matchIdsLabel(match)}) — ${e.message}`,
+      );
     }
   }
 

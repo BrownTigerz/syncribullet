@@ -22,6 +22,17 @@
 // that capture fails the pair mirrors nothing and is flagged
 // needsBaseline.
 //
+// Manual marks mirror through the same pass: items newly watched on
+// the pair's own Simkl since the switch-on (marked directly on Simkl,
+// e.g. from Umbrella's menu in Kodi — those posts never reach this
+// server) join the mirror candidates, diffed against a Simkl-side
+// starting point captured alongside the Stremio one. Marks this
+// server itself made as solo (Einthusan solo) are subtracted via the
+// pair's solo-marks ledger, so solo stays solo. A missing or stale
+// Simkl starting point is recaptured from the current Simkl watched
+// set and mirrors nothing from that source that run — fail closed,
+// never a history dump.
+//
 // Whether Watch Together is in effect is decided per run by
 // effectiveWatchTogether: the WATCH_TOGETHER .env override (the
 // solo/together switch) when set, else the pair's stored flag. The
@@ -49,9 +60,14 @@ import {
 import { extractWatched, fetchStremioLibrary, HttpError } from './stremio.mjs';
 import {
   captureWatchTogetherBaseline,
+  createWatchTogetherSimklBaseline,
   effectiveWatchTogether,
   isWatchTogetherBaseline,
+  isWatchTogetherSimklBaseline,
+  simklLibraryToWatched,
+  subtractSoloMarks,
   subtractWatchTogetherBaseline,
+  unionWatched,
   watchTogetherOverride,
 } from './watch-together-baseline.mjs';
 
@@ -143,7 +159,7 @@ async function attemptSync(auth, watched, { dbg, scope, mirror = false } = {}) {
     }
   }
   if (payload.movies.length === 0 && payload.shows.length === 0) {
-    return { addedMovies: 0, addedEpisodes: 0 };
+    return { addedMovies: 0, addedEpisodes: 0, simklLibrary };
   }
   try {
     await postHistory(auth, payload, (info) => {
@@ -171,7 +187,7 @@ async function attemptSync(auth, watched, { dbg, scope, mirror = false } = {}) {
       );
     }
   }
-  return { addedMovies: payload.movies.length, addedEpisodes };
+  return { addedMovies: payload.movies.length, addedEpisodes, simklLibrary };
 }
 
 /**
@@ -367,6 +383,11 @@ export async function reconcilePair(
     });
     entry.addedMovies = primary.addedMovies;
     entry.addedEpisodes = primary.addedEpisodes;
+    // The pair's own Simkl library as fetched for the primary diff
+    // (before any posts above). The manual-mark mirror diffs against
+    // this snapshot: items the primary sync just posted are Stremio
+    // items, already covered by the Stremio source below.
+    const primaryLibrary = primary.simklLibrary;
 
     // --- Watch Together mirror -------------------------------------
     // State machine over (effective mode, applied mode, baseline):
@@ -453,11 +474,23 @@ export async function reconcilePair(
             pair.stremioAuthKey,
             { log },
           );
+          // The manual-mark starting point is captured at the same
+          // switch-on moment, tagged with the Stremio baseline it
+          // belongs to. Any solo marks from before the switch are
+          // inside it by construction, so the ledger starts empty.
+          const freshSimklBaseline = createWatchTogetherSimklBaseline(
+            primaryLibrary,
+            freshBaseline.capturedAt,
+          );
           persistWatchTogether({
             baseline: freshBaseline,
+            simklBaseline: freshSimklBaseline,
+            soloMarks: [],
             appliedMode: 'on',
           });
           pair.watchTogetherBaseline = freshBaseline;
+          pair.watchTogetherSimklBaseline = freshSimklBaseline;
+          pair.watchTogetherSoloMarks = [];
           pair.watchTogetherAppliedMode = 'on';
           const capturedEpisodes = Object.values(freshBaseline.shows).reduce(
             (total, episodes) => total + episodes.length,
@@ -520,11 +553,96 @@ export async function reconcilePair(
           mirrorScope,
           `mirror candidates after baseline — ${mirrorWatched.movies.size} movie(s), ${candidateEpisodeCount} episode(s)`,
         );
+        // Manual marks: items newly watched on the pair's own Simkl
+        // since the switch-on, minus the solo marks this server made
+        // itself. A missing or stale Simkl starting point (first run
+        // after this feature landed, or a configure-page save rebuilt
+        // the record without it) is recaptured from the current
+        // Simkl watched set and mirrors nothing from this source
+        // this run — the same fail-closed rule as the Stremio
+        // baseline, never a history dump.
+        let manualCandidates = { movies: new Map(), shows: new Map(), skipped: 0 };
+        if (
+          isWatchTogetherSimklBaseline(
+            pair.watchTogetherSimklBaseline,
+            baseline.capturedAt,
+          )
+        ) {
+          const simklWatched = simklLibraryToWatched(primaryLibrary);
+          const afterBaseline = subtractWatchTogetherBaseline(
+            simklWatched,
+            pair.watchTogetherSimklBaseline,
+          );
+          manualCandidates = subtractSoloMarks(
+            afterBaseline,
+            pair.watchTogetherSoloMarks,
+          );
+          for (const imdb of afterBaseline.movies.keys()) {
+            if (!manualCandidates.movies.has(imdb)) {
+              dbg(mirrorScope, `excluded (solo mark) ${imdb}`);
+            }
+          }
+          for (const [imdb, show] of afterBaseline.shows.entries()) {
+            const kept = manualCandidates.shows.get(imdb)?.episodes;
+            for (const key of show.episodes) {
+              if (!kept || !kept.has(key)) {
+                const [season, episode] = key.split(':');
+                dbg(
+                  mirrorScope,
+                  `excluded (solo mark) ${imdb} S${season}E${episode}`,
+                );
+              }
+            }
+          }
+          for (const imdb of manualCandidates.movies.keys()) {
+            dbg(mirrorScope, `manual mark candidate ${imdb}`);
+          }
+          for (const [imdb, show] of manualCandidates.shows.entries()) {
+            for (const key of show.episodes) {
+              const [season, episode] = key.split(':');
+              dbg(
+                mirrorScope,
+                `manual mark candidate ${imdb} S${season}E${episode}`,
+              );
+            }
+          }
+          const manualEpisodeCount = [
+            ...manualCandidates.shows.values(),
+          ].reduce((total, show) => total + show.episodes.size, 0);
+          if (manualCandidates.movies.size > 0 || manualEpisodeCount > 0) {
+            dbg(
+              mirrorScope,
+              `manual mark candidates after Simkl baseline — ${manualCandidates.movies.size} movie(s), ${manualEpisodeCount} episode(s)`,
+            );
+          }
+        } else {
+          const freshSimklBaseline = createWatchTogetherSimklBaseline(
+            primaryLibrary,
+            baseline.capturedAt,
+          );
+          persistWatchTogether({
+            simklBaseline: freshSimklBaseline,
+            soloMarks: [],
+          });
+          pair.watchTogetherSimklBaseline = freshSimklBaseline;
+          pair.watchTogetherSoloMarks = [];
+          const capturedEpisodes = Object.values(
+            freshSimklBaseline.shows,
+          ).reduce((total, episodes) => total + episodes.length, 0);
+          dbg(
+            mirrorScope,
+            `Simkl starting point captured (${freshSimklBaseline.movies.length} movie(s), ${capturedEpisodes} episode(s)) — manual marks mirror from the next run`,
+          );
+        }
+        const mirrorCandidates = unionWatched(
+          mirrorWatched,
+          manualCandidates,
+        );
         const mirror = await syncTarget({
           pairName: pair.name,
           targetKey: 'mirrorSimkl',
           auth: pair.mirrorSimkl,
-          watched: mirrorWatched,
+          watched: mirrorCandidates,
           secret,
           dataDir,
           log,

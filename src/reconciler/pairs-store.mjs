@@ -28,6 +28,26 @@
 //     movies: string[],
 //     shows: { [imdb: string]: string[] } // episode keys "season:episode"
 //   } | null,
+//   watchTogetherSimklBaseline?: {
+//     version: 1,
+//     capturedAt: string (ISO),
+//     forBaselineCapturedAt: string (ISO), // the Stremio baseline it belongs to
+//     movies: string[],
+//     shows: { [imdb: string]: string[] }
+//   } | null,
+//     // Starting point for manual-mark mirroring: the pair's own Simkl
+//     // watched set at switch-on (see watch-together-baseline.mjs).
+//     // Maintained by the reconciler only; a configure-page save
+//     // rebuilds the record without it and the reconciler recaptures
+//     // it on the next run, mirroring nothing from that source until
+//     // then.
+//   watchTogetherSoloMarks?: Array<{
+//     imdb: string, season?: number, episode?: number, at: string (ISO)
+//   }>,
+//     // Marks this server made as solo (Einthusan solo). The
+//     // reconciler subtracts them from manual-mark mirror candidates
+//     // so a solo mark never mirrors. Cleared whenever a fresh
+//     // starting point is captured (they are inside it by then).
 //   updatedAt: string (ISO)
 // }
 
@@ -136,15 +156,16 @@ export function updatePairAuth(name, target, auth, secret, dataDir = getDataDir(
 
 /**
  * Replace only the Watch Together fields of a stored pair: the
- * starting-point baseline and/or the last applied mode. Reloads the
- * store and mutates just those fields, so a token refreshed moments
- * earlier (updatePairAuth) is never clobbered by a stale in-memory
- * pair object. Fields left undefined are untouched. Returns false
- * when no pair with that name is stored.
+ * starting-point baselines (Stremio + Simkl), the solo-marks ledger,
+ * and/or the last applied mode. Reloads the store and mutates just
+ * those fields, so a token refreshed moments earlier
+ * (updatePairAuth) is never clobbered by a stale in-memory pair
+ * object. Fields left undefined are untouched. Returns false when no
+ * pair with that name is stored.
  */
 export function updatePairWatchTogether(
   name,
-  { baseline, appliedMode } = {},
+  { baseline, simklBaseline, soloMarks, appliedMode } = {},
   secret,
   dataDir = getDataDir(),
 ) {
@@ -156,9 +177,49 @@ export function updatePairWatchTogether(
   if (baseline !== undefined) {
     pair.watchTogetherBaseline = baseline;
   }
+  if (simklBaseline !== undefined) {
+    pair.watchTogetherSimklBaseline = simklBaseline;
+  }
+  if (soloMarks !== undefined) {
+    pair.watchTogetherSoloMarks = soloMarks;
+  }
   if (appliedMode !== undefined) {
     pair.watchTogetherAppliedMode = appliedMode;
   }
+  pair.updatedAt = new Date().toISOString();
+  savePairs(pairs, secret, dataDir);
+  return true;
+}
+
+/**
+ * Append one solo mark ({ imdb, season?, episode?, at }) to a stored
+ * pair's solo-marks ledger, skipping an exact duplicate. Reloads the
+ * store like updatePairWatchTogether, so a concurrent token refresh
+ * is never clobbered. Returns false when no pair with that name is
+ * stored or the mark has no IMDb id to key on.
+ */
+export function appendPairSoloMark(name, mark, secret, dataDir = getDataDir()) {
+  if (!mark?.imdb) {
+    return false;
+  }
+  const pairs = loadPairs(secret, dataDir);
+  const pair = pairs.find((p) => p.name === name);
+  if (!pair) {
+    return false;
+  }
+  const ledger = Array.isArray(pair.watchTogetherSoloMarks)
+    ? pair.watchTogetherSoloMarks
+    : [];
+  const duplicate = ledger.some(
+    (entry) =>
+      entry?.imdb === mark.imdb &&
+      entry?.season === mark.season &&
+      entry?.episode === mark.episode,
+  );
+  if (!duplicate) {
+    ledger.push(mark);
+  }
+  pair.watchTogetherSoloMarks = ledger;
   pair.updatedAt = new Date().toISOString();
   savePairs(pairs, secret, dataDir);
   return true;

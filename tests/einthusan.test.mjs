@@ -16,7 +16,7 @@ import {
   saveEinthusanMatch,
   simklPosterUrl,
 } from '../src/reconciler/einthusan.mjs';
-import { savePairs } from '../src/reconciler/pairs-store.mjs';
+import { loadPairs, savePairs } from '../src/reconciler/pairs-store.mjs';
 
 const SECRET = 'test-secret-for-einthusan-tests';
 const FAR_FUTURE = Date.now() + 7 * 24 * 60 * 60 * 1000;
@@ -479,4 +479,48 @@ test('mark: no saved match — 400, nothing posted', async (t) => {
       }),
     (e) => e instanceof EinthusanError && e.status === 400,
   );
+});
+
+test('mark Solo: fresh mark is recorded in the solo-marks ledger', async (t) => {
+  // The ledger is how the reconciler tells this server-made solo
+  // mark apart from a manual mark on TK's Simkl, so the manual-mark
+  // mirror never copies it to Ange.
+  const dir = tempDir(t);
+  savePairs([tkPairWithMirror()], SECRET, dir);
+  saveEinthusanMatch(CANDIDATE, '6vB1', dir);
+  const simkl = routedSimkl({});
+  const result = await einthusanMark({
+    pairName: 'TK',
+    siteId: '6vB1',
+    secret: SECRET,
+    dataDir: dir,
+    fetchLibraryFn: simkl.fetchLibraryFn,
+    postHistoryFn: simkl.postHistoryFn,
+    dbg: () => {},
+  });
+  assert.equal(result.posted, true);
+  assert.equal(result.mirror, 'off');
+  const stored = loadPairs(SECRET, dir)[0];
+  assert.equal(stored.watchTogetherSoloMarks.length, 1);
+  assert.equal(stored.watchTogetherSoloMarks[0].imdb, CANDIDATE.imdb);
+});
+
+test('mark Together: no solo-marks ledger entry', async (t) => {
+  const dir = tempDir(t);
+  savePairs([tkPairWithMirror()], SECRET, dir);
+  saveEinthusanMatch({ ...CANDIDATE, watchTogether: true }, '6vB1', dir);
+  const simkl = routedSimkl({});
+  const result = await einthusanMark({
+    pairName: 'TK',
+    siteId: '6vB1',
+    secret: SECRET,
+    dataDir: dir,
+    fetchLibraryFn: simkl.fetchLibraryFn,
+    postHistoryFn: simkl.postHistoryFn,
+    dbg: () => {},
+  });
+  assert.equal(result.posted, true);
+  assert.equal(result.mirror, 'posted');
+  const stored = loadPairs(SECRET, dir)[0];
+  assert.equal(stored.watchTogetherSoloMarks, undefined);
 });

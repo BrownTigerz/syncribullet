@@ -14,6 +14,7 @@ import RemoveHistorySection from '~/components/sections/remove-history/remove-hi
 import SavePairSection from '~/components/sections/save-pair/save-pair-section';
 import SendersSection from '~/components/sections/senders/senders-section';
 import SyncribulletSettings from '~/components/sections/syncribullet/syncribullet-settings';
+import WatchTogetherSection from '~/components/sections/watch-together/watch-together-section';
 import SyncribulletTitle from '~/components/titles/syncribullet-title';
 
 // Utils
@@ -193,6 +194,7 @@ export default component$<ConfigureProps>(({ config }) => {
     <>
       <div class="flex flex-col gap-10 justify-center items-center p-6 w-full min-h-screen">
         <SyncribulletTitle />
+        <WatchTogetherSection />
         <ReceiversSection
           receivers={receivers.value}
           onClick$={(id, type) => {

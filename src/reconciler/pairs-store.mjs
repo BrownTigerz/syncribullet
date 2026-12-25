@@ -165,7 +165,7 @@ export function updatePairAuth(name, target, auth, secret, dataDir = getDataDir(
  */
 export function updatePairWatchTogether(
   name,
-  { baseline, simklBaseline, soloMarks, appliedMode } = {},
+  { watchTogether, baseline, simklBaseline, soloMarks, appliedMode } = {},
   secret,
   dataDir = getDataDir(),
 ) {
@@ -173,6 +173,9 @@ export function updatePairWatchTogether(
   const pair = pairs.find((p) => p.name === name);
   if (!pair) {
     return false;
+  }
+  if (watchTogether !== undefined) {
+    pair.watchTogether = watchTogether;
   }
   if (baseline !== undefined) {
     pair.watchTogetherBaseline = baseline;

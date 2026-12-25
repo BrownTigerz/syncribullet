@@ -138,9 +138,9 @@ Re-saving the pair while Watch Together stays on — for example to
 reconnect a token — keeps the original starting point. It does not
 move forward.
 
-Day to day, though, you do not need this page to switch at all —
-use the `.env` switch in the next section but one. This page is for
-first-time setup and for reconnecting accounts.
+Day to day, though, you do not need this section to switch at all —
+use the big toggle button at the top of this page (next sections).
+This section is for first-time setup and for reconnecting accounts.
 
 ## Watch Together — Instant Mirror
 
@@ -195,6 +195,38 @@ same as every other path here. The debug log shows the decisions
 under `[mirror:TK]`: `manual mark candidate …` for items about to
 mirror this way, `excluded (solo mark) …` for ledger items held
 back.
+
+## Watch Together — The Toggle Button
+
+Day to day, flipping Solo/Together is the big button at the top of
+the configure page (`http://192.168.1.91:8181/configure` on the
+SER5, `http://localhost:8181/configure` on the PC). It shows the
+current mode — **Together — Tap For Solo** or **Solo — Tap For
+Together** — and one tap flips it. Nothing else is touched: no
+re-saving the pair, no reconnecting Stremio or Simkl, no Client Id.
+The "Not Connected" labels further down the page are about this
+browser's connections and have nothing to do with the saved pair;
+ignore them when flipping.
+
+The same starting-point rule applies as every other switch path:
+flipping to Together records a fresh starting point at that moment,
+so solo watches from before never mirror later; flipping when
+already in that mode changes nothing and never moves the starting
+point. If the starting point cannot be captured, the flip fails and
+the mode stays Solo. The flip takes effect immediately for the
+instant mirror and from the next reconcile run for everything else
+— no restart.
+
+For a dashboard tile (Homepage and similar):
+`GET http://192.168.1.91:8181/api/watch-together` returns the live
+mode as JSON (`mode`, `pair`, `baselineCapturedAt`), and the tile
+can link to `/configure` for the button.
+
+One condition: the button only works while `WATCH_TOGETHER` is
+**not** set in `.env`. While that override is set it wins over the
+button, and the button says so instead of silently doing nothing.
+Blank the line once (`WATCH_TOGETHER=`), restart the container, and
+the button is in charge from then on.
 
 ## Watch Together — The Solo / Together Switch (.env)
 

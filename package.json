@@ -32,7 +32,9 @@
     "test:live-mirror": "node --test tests/live-mirror.test.mjs",
     "test:remove-history": "node --test tests/remove-history.test.mjs",
     "qwik": "qwik",
-    "test:einthusan": "node --test tests/einthusan.test.mjs"
+    "test:einthusan": "node --test tests/einthusan.test.mjs",
+    "test:kai": "node --test tests/kai.test.mjs",
+    "test:watch-together": "node --test tests/watch-together-toggle.test.mjs"
   },
   "devDependencies": {
     "@builder.io/qwik": "^1.13.0",

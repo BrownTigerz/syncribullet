@@ -32,5 +32,23 @@ export interface SimklStremioPair {
    */
   watchTogetherAppliedMode?: 'on' | 'off';
   watchTogetherBaseline?: WatchTogetherBaseline | null;
+  /**
+   * Manual-mark starting point: the pair's own Simkl watched set at
+   * switch-on, tagged with the Stremio baseline it belongs to.
+   * Maintained by the reconciler (see watch-together-baseline.mjs).
+   */
+  watchTogetherSimklBaseline?:
+    | (WatchTogetherBaseline & { forBaselineCapturedAt: string })
+    | null;
+  /**
+   * Marks this server made as solo (Einthusan solo); the reconciler
+   * subtracts them from manual-mark mirror candidates.
+   */
+  watchTogetherSoloMarks?: Array<{
+    imdb: string;
+    season?: number;
+    episode?: number;
+    at: string;
+  }>;
   updatedAt?: string;
 }
